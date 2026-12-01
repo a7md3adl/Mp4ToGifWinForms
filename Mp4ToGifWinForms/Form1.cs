@@ -5,6 +5,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Mp4ToGifWinForms;
 
@@ -21,15 +22,7 @@ public partial class Form1 : Form
         AutomaticDecompression = DecompressionMethods.None
     });
 
-    private readonly TextBox _txtSource = new();
-    private readonly TextBox _txtDestination = new();
-    private readonly ComboBox _cmbQuality = new();
-    private readonly Button _btnBrowseSource = new();
-    private readonly Button _btnBrowseDest = new();
-    private readonly Button _btnConvert = new();
-    private readonly ProgressBar _progressBar = new();
-    private readonly Label _lblStatus = new();
-
+  
     private string FfmpegExePath => Path.Combine(AppContext.BaseDirectory, "ffmpeg.exe");
 
     private sealed record RangeProbeResult(bool SupportsRanges, long? TotalBytes, byte[]? InitialFirstByte);
@@ -41,7 +34,7 @@ public partial class Form1 : Form
         StartPosition = FormStartPosition.CenterScreen;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
-
+        InitializeComponent();
         BuildControls();
 
         Load += (_, _) =>
@@ -530,58 +523,40 @@ public partial class Form1 : Form
             : $"{value.ToString("0.0", CultureInfo.InvariantCulture)} {suffixes[order]}";
     }
 
-    private static string FormatDuration(TimeSpan duration)
-    {
-        if (duration.TotalHours >= 1)
-        {
-            return $"{(int)duration.TotalHours:00}:{duration.Minutes:00}:{duration.Seconds:00}";
-        }
+    //private static string FormatDuration(TimeSpan duration)
+    //{
+    //    if (duration.TotalHours >= 1)
+    //    {
+    //        return $"{(int)duration.TotalHours:00}:{duration.Minutes:00}:{duration.Seconds:00}";
+    //    }
 
-        return $"{duration.Minutes:00}:{duration.Seconds:00}";
-    }
+    //    return $"{duration.Minutes:00}:{duration.Seconds:00}";
+    //}
 
     private void BuildControls()
     {
-        var lblSource = new Label { Text = "Source MP4:", Location = new Point(16, 22), AutoSize = true };
-        _txtSource.SetBounds(125, 19, 310, 25);
         _txtSource.ReadOnly = true;
+        _txtDestination.ReadOnly = true;
 
         _btnBrowseSource.Text = "Browse...";
-        _btnBrowseSource.SetBounds(445, 18, 85, 27);
         _btnBrowseSource.Click += BtnBrowseSource_Click;
 
-        var lblDest = new Label { Text = "Destination GIF:", Location = new Point(16, 62), AutoSize = true };
-        _txtDestination.SetBounds(125, 59, 310, 25);
 
         _btnBrowseDest.Text = "Save As...";
-        _btnBrowseDest.SetBounds(445, 58, 85, 27);
         _btnBrowseDest.Click += BtnBrowseDest_Click;
 
-        var lblQuality = new Label { Text = "Image Quality:", Location = new Point(16, 102), AutoSize = true };
-        _cmbQuality.SetBounds(125, 99, 220, 25);
         _cmbQuality.DropDownStyle = ComboBoxStyle.DropDownList;
 
-        _btnConvert.Text = "Convert to GIF";
-        _btnConvert.SetBounds(380, 98, 150, 30);
         _btnConvert.Click += BtnConvert_Click;
 
-        _progressBar.SetBounds(16, 145, 514, 22);
+        //_progressBar.SetBounds(16, 145, 514, 22);
         _progressBar.Minimum = 0;
         _progressBar.Maximum = 100;
         _progressBar.Value = 0;
         _progressBar.Visible = false;
 
-        _lblStatus.Text = "Checking for ffmpeg.exe...";
-        _lblStatus.Location = new Point(16, 176);
-        _lblStatus.Size = new Size(515, 55);
 
-        Controls.AddRange(
-        [
-            lblSource, _txtSource, _btnBrowseSource,
-            lblDest, _txtDestination, _btnBrowseDest,
-            lblQuality, _cmbQuality, _btnConvert,
-            _progressBar, _lblStatus
-        ]);
+       
     }
 
     private void BtnBrowseSource_Click(object? sender, EventArgs e)
@@ -621,82 +596,259 @@ public partial class Form1 : Form
         }
     }
 
-    private async void BtnConvert_Click(object? sender, EventArgs e)
+   
+
+private async void BtnConvert_Click(object? sender, EventArgs e)
+{
+        double volumeMultiplier = Convert.ToDouble(VoiceLevel.Value);
+        int index = _cmbQuality.SelectedIndex;
+       await Task.Run(async () =>
+        {
+            if (!File.Exists(FfmpegExePath))
+            {
+                MessageBox.Show(this, "ffmpeg.exe is missing from the application folder.", "Missing FFmpeg",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            string inputPath = _txtSource.Text.Trim();
+            string outputPath = _txtDestination.Text.Trim();
+
+            if (string.IsNullOrWhiteSpace(inputPath) || !File.Exists(inputPath))
+            {
+                MessageBox.Show(this, "Please select a valid source video file.", "Missing Source",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(outputPath))
+            {
+                MessageBox.Show(this, "Please select a destination MP4 path.", "Missing Destination",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            if (!outputPath.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase))
+            {
+                outputPath += ".mp4";
+                BeginInvoke(() => _txtDestination.Text = outputPath);
+            }
+
+            string arguments = "";
+            string encodingArgs = "";
+                encodingArgs = BuildVideoEncodingArgs(index);
+
+                string audioArgs = BuildAudioArgs(volumeMultiplier);
+                // -progress pipe:1 streams machine-readable progress on stdout; -nostats keeps stderr clean
+                arguments = $"-y -nostats -progress pipe:1 -i \"{inputPath}\" {encodingArgs} {audioArgs} \"{outputPath}\"";
+            SetUiBusy(true, "Preparing conversion...", showProgress: true);
+            ResetProgressUi();
+
+            try
+            {
+                var result = await RunFfmpegWithProgressAsync(FfmpegExePath, arguments, progress =>
+                {
+                    // Marshal UI updates back to the WinForms UI thread
+                    if (IsDisposed || Disposing) return;
+                    if (InvokeRequired)
+                    {
+                        BeginInvoke(() => UpdateConversionProgressUi(progress));
+                    }
+                    else
+                    {
+                        UpdateConversionProgressUi(progress);
+                    }
+                });
+
+                if (result.ExitCode == 0)
+                {
+                    UpdateConversionProgressUi(new ConversionProgress(
+                        Percent: 100,
+                        Elapsed: result.Elapsed,
+                        Remaining: TimeSpan.Zero));
+                    SetUiBusy(false, $"Done! Saved to: {outputPath}", showProgress: false);
+                    BeginInvoke(() => MessageBox.Show(this, "Video conversion completed successfully!", "Success",
+                        MessageBoxButtons.OK, MessageBoxIcon.Information));
+                }
+                else
+                {
+                    SetUiBusy(false, "Conversion failed.", showProgress: false);
+                    string errorTail = GetLastLines(result.StandardError, 6);
+                    BeginInvoke(() => MessageBox.Show(this, $"FFmpeg exited with code {result.ExitCode}.\n\n{errorTail}",
+                        "FFmpeg Error", MessageBoxButtons.OK, MessageBoxIcon.Error));
+                }
+            }
+            catch (Exception ex)
+            {
+                SetUiBusy(false, "Error running FFmpeg.", showProgress: false);
+                BeginInvoke(() => MessageBox.Show(this, $"Failed to run ffmpeg.exe.\n\nDetails: {ex.Message}",
+                    "Execution Error", MessageBoxButtons.OK, MessageBoxIcon.Error));
+            }
+            finally
+            {
+                UpdateConvertButtonState();
+            }
+        });
+}
+
+private readonly record struct ConversionProgress(double Percent, TimeSpan Elapsed, TimeSpan? Remaining);
+
+private readonly record struct FfmpegRunResult(int ExitCode, string StandardError, TimeSpan Elapsed);
+
+private static async Task<FfmpegRunResult> RunFfmpegWithProgressAsync(
+    string exePath,
+    string arguments,
+    Action<ConversionProgress> onProgress)
+{
+    var psi = new ProcessStartInfo
     {
-        if (!File.Exists(FfmpegExePath))
+        FileName = exePath,
+        Arguments = arguments,
+        UseShellExecute = false,
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        CreateNoWindow = true
+    };
+
+    using var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
+    var stderrBuilder = new StringBuilder();
+    TimeSpan? totalDuration = null;
+    var stopwatch = Stopwatch.StartNew();
+
+    process.ErrorDataReceived += (_, args) =>
+    {
+        if (args.Data is null) return;
+        stderrBuilder.AppendLine(args.Data);
+
+        if (totalDuration is null)
         {
-            MessageBox.Show(this, "ffmpeg.exe is missing from the application folder.", "Missing FFmpeg",
-                MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return;
+            totalDuration = TryParseDuration(args.Data);
         }
+    };
 
-        string inputPath = _txtSource.Text.Trim();
-        string outputPath = _txtDestination.Text.Trim();
+    process.Start();
+    process.BeginErrorReadLine();
 
-        if (string.IsNullOrWhiteSpace(inputPath) || !File.Exists(inputPath))
+    while (!process.StandardOutput.EndOfStream)
+    {
+        string? line = await process.StandardOutput.ReadLineAsync().ConfigureAwait(false);
+        if (line is null) break;
+
+        if (line.StartsWith("out_time_us=", StringComparison.Ordinal))
         {
-            MessageBox.Show(this, "Please select a valid source MP4 file.", "Missing Source",
-                MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return;
-        }
-
-        if (string.IsNullOrWhiteSpace(outputPath))
-        {
-            MessageBox.Show(this, "Please select a destination GIF path.", "Missing Destination",
-                MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return;
-        }
-
-        if (!outputPath.EndsWith(".gif", StringComparison.OrdinalIgnoreCase))
-        {
-            outputPath += ".gif";
-            _txtDestination.Text = outputPath;
-        }
-
-        string filterComplex = BuildFilterGraph(_cmbQuality.SelectedIndex);
-        string arguments = $"-y -i \"{inputPath}\" -vf \"{filterComplex}\" \"{outputPath}\"";
-
-        SetUiBusy(true, "Converting video to GIF with FFmpeg...", showProgress: false);
-
-        try
-        {
-            var result = await RunProcessAsync(FfmpegExePath, arguments);
-
-            if (result.ExitCode == 0)
+            string rawVal = line["out_time_us=".Length..].Trim();
+            if (long.TryParse(rawVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out long micros) && micros >= 0)
             {
-                SetUiBusy(false, $"Done! Saved to: {outputPath}", showProgress: false);
-                MessageBox.Show(this, "GIF conversion completed successfully!", "Success",
-                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                TimeSpan currentPos = TimeSpan.FromTicks(micros * 10); // 1 tick = 100 ns = 0.1 us
+                TimeSpan elapsed = stopwatch.Elapsed;
+
+                if (totalDuration.HasValue && totalDuration.Value.TotalSeconds > 0)
+                {
+                    double rawPercent = (currentPos.TotalSeconds / totalDuration.Value.TotalSeconds) * 100.0;
+                    double percent = Math.Clamp(rawPercent, 0.0, 100.0);
+
+                    TimeSpan? remaining = null;
+                    if (percent >= 0.5 && percent < 100.0)
+                    {
+                        double totalEstimatedSec = elapsed.TotalSeconds * (100.0 / percent);
+                        double remSec = Math.Max(0.0, totalEstimatedSec - elapsed.TotalSeconds);
+                        remaining = TimeSpan.FromSeconds(remSec);
+                    }
+                    else if (percent >= 100.0)
+                    {
+                        remaining = TimeSpan.Zero;
+                    }
+
+                    onProgress(new ConversionProgress(percent, elapsed, remaining));
+                }
+                else
+                {
+                    onProgress(new ConversionProgress(0, elapsed, null));
+                }
             }
-            else
-            {
-                SetUiBusy(false, "Conversion failed.", showProgress: false);
-                string errorTail = GetLastLines(result.StandardError, 6);
-                MessageBox.Show(this, $"FFmpeg exited with code {result.ExitCode}.\n\n{errorTail}",
-                    "FFmpeg Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
-        }
-        catch (Exception ex)
-        {
-            SetUiBusy(false, "Error running FFmpeg.", showProgress: false);
-            MessageBox.Show(this, $"Failed to run ffmpeg.exe.\n\nDetails: {ex.Message}",
-                "Execution Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-        }
-        finally
-        {
-            UpdateConvertButtonState();
         }
     }
 
-    private static string BuildFilterGraph(int qualityIndex) => qualityIndex switch
-    {
-        0 => "fps=10,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=128:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3",
-        2 => "fps=15,scale=800:-1:flags=lanczos,split[s0][s1];[s0]palettegen=stats_mode=full[p];[s1][p]paletteuse=dither=sierra2_4a",
-        3 => "fps=4,scale=1080:-1:flags=lanczos,split[s0][s1];[s0]palettegen=stats_mode=full[p];[s1][p]paletteuse=dither=sierra2_4a",
-        4 => "fps=15,scale=1080:-1:flags=lanczos,split[s0][s1];[s0]palettegen=stats_mode=full[p];[s1][p]paletteuse=dither=sierra2_4a",
-        _ => "fps=12,scale=640:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse"
-    };
+    await process.WaitForExitAsync().ConfigureAwait(false);
+    stopwatch.Stop();
 
+    return new FfmpegRunResult(process.ExitCode, stderrBuilder.ToString(), stopwatch.Elapsed);
+}
+
+private static TimeSpan? TryParseDuration(string line)
+{
+    // Matches lines like: "  Duration: 00:02:34.56, start: 0.000000, bitrate: 1500 kb/s"
+    var match = Regex.Match(line, @"Duration:\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)", RegexOptions.CultureInvariant);
+    if (!match.Success) return null;
+
+    if (int.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int hours) &&
+        int.TryParse(match.Groups[2].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int minutes) &&
+        double.TryParse(match.Groups[3].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double seconds))
+    {
+        return TimeSpan.FromHours(hours) + TimeSpan.FromMinutes(minutes) + TimeSpan.FromSeconds(seconds);
+    }
+
+    return null;
+}
+
+private void ResetProgressUi()
+{
+        // Replace control names (_progressBar, _lblProgressTime) with your form's actual controls
+        BeginInvoke(() =>
+        {
+            _progressBar.Minimum = 0;
+            _progressBar.Maximum = 100;
+            _progressBar.Value = 0;
+            _lblStatus.Text = "0% | Elapsed: 00:00 | Remaining: Calculating...";
+        });
+}
+
+private void UpdateConversionProgressUi(ConversionProgress p)
+{
+        BeginInvoke(() =>
+        {
+            int barVal = Math.Clamp((int)Math.Round(p.Percent), _progressBar.Minimum, _progressBar.Maximum);
+            _progressBar.Value = barVal;
+
+            string elapsedStr = FormatDuration(p.Elapsed);
+            string remainingStr = p.Remaining.HasValue ? FormatDuration(p.Remaining.Value) : "Calculating...";
+
+            _lblStatus.Text = $"{p.Percent:0.0}% | Elapsed: {elapsedStr} | Remaining: {remainingStr}";
+        });
+}
+
+private static string FormatDuration(TimeSpan ts)
+{
+    if (ts.TotalHours >= 1)
+        return $"{(int)ts.TotalHours:00}:{ts.Minutes:00}:{ts.Seconds:00}";
+    return $"{ts.Minutes:00}:{ts.Seconds:00}";
+}
+
+    private static string BuildAudioArgs(double volumeMultiplier = 2.0, bool useAutoLeveling = true)
+    {
+        double clamped = Math.Clamp(volumeMultiplier, 0.0, 20.0);
+        //Debug.WriteLine("volumeMultiplier: " + clamped);
+        string vol = clamped.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+
+        // Boosts gain, prevents harsh clipping with alimiter, and optionally levels quiet vs. loud parts
+        string filter = useAutoLeveling
+            ? $"volume={vol},dynaudnorm=f=150:g=15,alimiter=limit=0.95"
+            : $"volume={vol},alimiter=limit=0.95";
+
+        return $"-af \"{filter}\" -c:a aac -b:a 192k";
+    }
+    // Alternative: Normalize quiet audio without manual guesswork:
+    // private static string BuildNormalizedAudioArgs() =>
+    //     "-af \"loudnorm=I=-16:TP=-1.5:LRA=11\" -c:a aac -b:a 192k";
+
+    private static string BuildVideoEncodingArgs(int qualityIndex) => qualityIndex switch
+    {
+        0 => "-vf \"scale=480:-2\" -c:v libx264 -crf 32 -preset fast -movflags +faststart",
+        2 => "-vf \"scale=1280:-2\" -c:v libx264 -crf 26 -preset medium -movflags +faststart",
+        3 => "-vf \"scale=1920:-2\" -c:v libx264 -crf 20 -preset slow -movflags +faststart",
+        4 => "-c:v libx264 -crf 17 -preset slow -movflags +faststart",
+        _ => "-c:v libx264 -crf 23 -preset medium -movflags +faststart"
+    };
     private static async Task<(int ExitCode, string StandardError)> RunProcessAsync(string fileName, string arguments)
     {
         var psi = new ProcessStartInfo
@@ -729,27 +881,30 @@ public partial class Form1 : Form
 
     private void SetUiBusy(bool busy, string statusText, bool showProgress, bool marquee = false, int progressValue = 0)
     {
-        _btnConvert.Enabled = !busy && File.Exists(FfmpegExePath);
-        _btnBrowseSource.Enabled = !busy;
-        _btnBrowseDest.Enabled = !busy;
-        _cmbQuality.Enabled = !busy;
-        _progressBar.Visible = showProgress;
-
-        if (showProgress)
+        BeginInvoke(() =>
         {
-            _progressBar.Style = marquee ? ProgressBarStyle.Marquee : ProgressBarStyle.Continuous;
-            if (!marquee)
-            {
-                _progressBar.Value = Math.Clamp(progressValue, 0, 100);
-            }
-        }
+            _btnConvert.Enabled = !busy && File.Exists(FfmpegExePath);
+            _btnBrowseSource.Enabled = !busy;
+            _btnBrowseDest.Enabled = !busy;
+            _cmbQuality.Enabled = !busy;
+            _progressBar.Visible = showProgress;
 
-        _lblStatus.Text = statusText;
+            if (showProgress)
+            {
+                _progressBar.Style = marquee ? ProgressBarStyle.Marquee : ProgressBarStyle.Continuous;
+                if (!marquee)
+                {
+                    _progressBar.Value = Math.Clamp(progressValue, 0, 100);
+                }
+            }
+
+            //_lblStatus.Text = statusText;
+        });
     }
 
     private void UpdateConvertButtonState()
     {
-        _btnConvert.Enabled = File.Exists(FfmpegExePath);
+        BeginInvoke(() => _btnConvert.Enabled = File.Exists(FfmpegExePath));
     }
 
     private static string GetLastLines(string text, int lineCount)
@@ -759,380 +914,3 @@ public partial class Form1 : Form
         return string.Join(Environment.NewLine, lines.TakeLast(lineCount));
     }
 }
-//using System.Diagnostics;
-//using System.IO.Compression;
-//using System.Text;
-
-//namespace Mp4ToGifWinForms;
-
-//public partial class Form1 : Form
-//{
-//    private const string FfmpegDownloadUrl = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
-//    private string FfmpegExePath => Path.Combine(AppContext.BaseDirectory, "ffmpeg.exe");
-//    private readonly TextBox _txtSource = new();
-//    private readonly TextBox _txtDestination = new();
-//    private readonly ComboBox _cmbQuality = new();
-//    private readonly Button _btnBrowseSource = new();
-//    private readonly Button _btnBrowseDest = new();
-//    private readonly Button _btnConvert = new();
-//    private readonly Label _lblStatus = new();
-
-//    public Form1()
-//    {
-//        InitializeComponent();
-//        Text = "MP4 to GIF Converter (FFmpeg)";
-//        Size = new Size(560, 250);
-//        StartPosition = FormStartPosition.CenterScreen;
-//        FormBorderStyle = FormBorderStyle.Fixed3D;
-//        MaximizeBox = false;
-
-//        BuildControls();
-//        Load += (_, _) =>
-//        {
-//            _cmbQuality.Items.AddRange(
-//            [
-//                "Low (Small File)",
-//                "Medium (Balanced)",
-//                "High (Sharp & Smooth)",
-//                "Highest (Maximum Quality)"
-//            ]);
-//            _cmbQuality.SelectedIndex = 1; // Default: Medium (matches your command)
-//        };
-//        Shown += Form1_Shown;
-//    }
-//    private async void Form1_Shown(object? sender, EventArgs e)
-//    {
-//        if (File.Exists(FfmpegExePath))
-//        {
-//            _lblStatus.Text = "Ready (ffmpeg.exe found in app folder).";
-//            UpdateConvertButtonState();
-//            return;
-//        }
-
-//        UpdateConvertButtonState();
-
-//        DialogResult choice = MessageBox.Show(
-//            this,
-//            "ffmpeg.exe was not found in the application folder.\n\nWould you like to download FFmpeg now using curl?",
-//            "FFmpeg Required",
-//            MessageBoxButtons.YesNo,
-//            MessageBoxIcon.Question);
-
-//        if (choice != DialogResult.Yes)
-//        {
-//            _lblStatus.Text = "ffmpeg.exe missing. Place ffmpeg.exe in the app folder to convert videos.";
-//            return;
-//        }
-
-//        await DownloadAndInstallFfmpegAsync();
-//    }
-//    private void BuildControls()
-//    {
-//        // Source MP4
-//        var lblSource = new Label { Text = "Source MP4:", Location = new Point(16, 22), AutoSize = true };
-//        _txtSource.SetBounds(125, 19, 310, 25);
-//        _txtSource.ReadOnly = true;
-
-//        _btnBrowseSource.Text = "Browse...";
-//        _btnBrowseSource.SetBounds(445, 18, 85, 27);
-//        _btnBrowseSource.Click += BtnBrowseSource_Click;
-
-//        // Destination GIF
-//        var lblDest = new Label { Text = "Destination GIF:", Location = new Point(16, 62), AutoSize = true };
-//        _txtDestination.SetBounds(125, 59, 310, 25);
-
-//        _btnBrowseDest.Text = "Save As...";
-//        _btnBrowseDest.SetBounds(445, 58, 85, 27);
-//        _btnBrowseDest.Click += BtnBrowseDest_Click;
-
-//        // Image Quality
-//        var lblQuality = new Label { Text = "Image Quality:", Location = new Point(16, 102), AutoSize = true };
-//        _cmbQuality.SetBounds(125, 99, 220, 25);
-//        _cmbQuality.DropDownStyle = ComboBoxStyle.DropDownList;
-
-//        // Convert Button
-//        _btnConvert.Text = "Convert to GIF";
-//        _btnConvert.SetBounds(380, 98, 150, 30);
-//        _btnConvert.Click += BtnConvert_Click;
-
-//        // Status Label
-//        _lblStatus.Text = "Ready.";
-//        _lblStatus.Location = new Point(16, 150);
-//        _lblStatus.Size = new Size(515, 45);
-
-//        Controls.AddRange(
-//        [
-//            lblSource, _txtSource, _btnBrowseSource,
-//            lblDest, _txtDestination, _btnBrowseDest,
-//            lblQuality, _cmbQuality, _btnConvert,
-//            _lblStatus
-//        ]);
-//    }
-
-//    private void BtnBrowseSource_Click(object? sender, EventArgs e)
-//    {
-//        using var dialog = new OpenFileDialog
-//        {
-//            Title = "Select an MP4 Video",
-//            Filter = "MP4 Video (*.mp4)|*.mp4|All Video Files (*.mp4;*.mkv;*.mov;*.avi)|*.mp4;*.mkv;*.mov;*.avi"
-//        };
-
-//        if (dialog.ShowDialog(this) == DialogResult.OK)
-//        {
-//            _txtSource.Text = dialog.FileName;
-
-//            // Auto-suggest destination GIF path if empty
-//            if (string.IsNullOrWhiteSpace(_txtDestination.Text))
-//            {
-//                _txtDestination.Text = Path.ChangeExtension(dialog.FileName, ".gif");
-//            }
-//        }
-//    }
-
-//    private void BtnBrowseDest_Click(object? sender, EventArgs e)
-//    {
-//        using var dialog = new SaveFileDialog
-//        {
-//            Title = "Save GIF As",
-//            Filter = "GIF Image (*.gif)|*.gif",
-//            DefaultExt = "gif",
-//            FileName = string.IsNullOrWhiteSpace(_txtSource.Text)
-//                ? "output.gif"
-//                : Path.GetFileNameWithoutExtension(_txtSource.Text) + ".gif"
-//        };
-
-//        if (dialog.ShowDialog(this) == DialogResult.OK)
-//        {
-//            _txtDestination.Text = dialog.FileName;
-//        }
-//    }
-
-//    private async void BtnConvert_Click(object? sender, EventArgs e)
-//    {
-//        string inputPath = _txtSource.Text.Trim();
-//        string outputPath = _txtDestination.Text.Trim();
-
-//        if (string.IsNullOrWhiteSpace(inputPath) || !File.Exists(inputPath))
-//        {
-//            MessageBox.Show(this, "Please select a valid source MP4 file.", "Missing Source",
-//                MessageBoxButtons.OK, MessageBoxIcon.Warning);
-//            return;
-//        }
-
-//        if (string.IsNullOrWhiteSpace(outputPath))
-//        {
-//            MessageBox.Show(this, "Please select a destination GIF path.", "Missing Destination",
-//                MessageBoxButtons.OK, MessageBoxIcon.Warning);
-//            return;
-//        }
-
-//        if (!outputPath.EndsWith(".gif", StringComparison.OrdinalIgnoreCase))
-//        {
-//            outputPath += ".gif";
-//            _txtDestination.Text = outputPath;
-//        }
-
-//        string filterComplex = BuildFilterGraph(_cmbQuality.SelectedIndex);
-//        string arguments = $"-y -i \"{inputPath}\" -vf \"{filterComplex}\" \"{outputPath}\"";
-
-//        SetUiBusy(true, "Converting video to GIF with FFmpeg...");
-
-//        try
-//        {
-//            //var result = await RunFfmpegAsync(arguments);
-//            var result = await RunProcessAsync(FfmpegExePath, arguments);
-//            if (result.ExitCode == 0)
-//            {
-//                SetUiBusy(false, $"Done! Saved to: {outputPath}");
-//                MessageBox.Show(this, "GIF conversion completed successfully!", "Success",
-//                    MessageBoxButtons.OK, MessageBoxIcon.Information);
-//            }
-//            else
-//            {
-//                SetUiBusy(false, "Conversion failed.");
-//                string errorTail = GetLastLines(result.StandardError, 6);
-//                MessageBox.Show(this, $"FFmpeg exited with code {result.ExitCode}.\n\n{errorTail}",
-//                    "FFmpeg Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-//            }
-//        }
-//        catch (Exception ex)
-//        {
-//            SetUiBusy(false, "Error running FFmpeg.");
-//            MessageBox.Show(this,
-//                $"Could not start ffmpeg.exe. Make sure FFmpeg is installed and in PATH, or placed next to the app.\n\nDetails: {ex.Message}",
-//                "Execution Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-//        }
-//    }
-
-//    private static string BuildFilterGraph(int qualityIndex) => qualityIndex switch
-//    {
-//        // Low: smaller dimensions, lower FPS, smaller palette
-//        0 => "fps=10,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=128:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3",
-
-//        // High: higher FPS, larger width, smoother dithering
-//        2 => "fps=15,scale=800:-1:flags=lanczos,split[s0][s1];[s0]palettegen=stats_mode=full[p];[s1][p]paletteuse=dither=sierra2_4a",
-
-//        3 => "fps=4,scale=1400:-1:flags=lanczos,split[s0][s1];[s0]palettegen=stats_mode=full[p];[s1][p]paletteuse=dither=sierra2_4a",
-
-//        // Medium (Default): matches your original command
-//        _ => "fps=12,scale=640:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse"
-//    };
-
-//    private static async Task<(int ExitCode, string StandardError)> RunFfmpegAsync(string arguments)
-//    {
-//        string ffmpegPath = ResolveFfmpegPath();
-
-//        var psi = new ProcessStartInfo
-//        {
-//            FileName = ffmpegPath,
-//            Arguments = arguments,
-//            UseShellExecute = false,
-//            CreateNoWindow = true,
-//            RedirectStandardError = true,
-//            RedirectStandardOutput = true
-//        };
-
-//        using var process = new Process { StartInfo = psi };
-//        var stdErrBuilder = new StringBuilder();
-
-//        process.ErrorDataReceived += (_, e) =>
-//        {
-//            if (!string.IsNullOrEmpty(e.Data))
-//            {
-//                stdErrBuilder.AppendLine(e.Data);
-//            }
-//        };
-
-//        process.Start();
-//        process.BeginErrorReadLine();
-//        await process.WaitForExitAsync();
-
-//        return (process.ExitCode, stdErrBuilder.ToString());
-//    }
-
-//    private static string ResolveFfmpegPath()
-//    {
-//        string localFfmpeg = Path.Combine(AppContext.BaseDirectory, "ffmpeg.exe");
-//        return File.Exists(localFfmpeg) ? localFfmpeg : "ffmpeg";
-//    }
-
-//    private void SetUiBusy(bool busy, string statusText)
-//    {
-//        _btnConvert.Enabled = !busy;
-//        _btnBrowseSource.Enabled = !busy;
-//        _btnBrowseDest.Enabled = !busy;
-//        _cmbQuality.Enabled = !busy;
-//        _lblStatus.Text = statusText;
-//    }
-
-//    private static string GetLastLines(string text, int lineCount)
-//    {
-//        if (string.IsNullOrWhiteSpace(text)) return "No error output captured.";
-//        var lines = text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
-//        return string.Join(Environment.NewLine, lines.TakeLast(lineCount));
-//    }
-
-//    private async Task DownloadAndInstallFfmpegAsync()
-//    {
-//        SetUiBusy(true, "Downloading FFmpeg via curl...");
-
-//        string tempDir = Path.Combine(Path.GetTempPath(), "Mp4ToGif_FFmpeg_" + Guid.NewGuid().ToString("N"));
-//        string archivePath = Path.Combine(tempDir, "ffmpeg_download.zip");
-//        Directory.CreateDirectory(tempDir);
-
-//        try
-//        {
-//            string curlArgs = $"-L --fail --silent --show-error \"{FfmpegDownloadUrl}\" -o \"{archivePath}\"";
-//            var curlResult = await RunProcessAsync("curl.exe", curlArgs);
-
-//            if (curlResult.ExitCode != 0)
-//            {
-//                throw new InvalidOperationException(
-//                    $"curl exited with code {curlResult.ExitCode}: {GetLastLines(curlResult.StandardError, 5)}");
-//            }
-
-//            _lblStatus.Text = "Extracting ffmpeg.exe...";
-
-//            string extractDir = Path.Combine(tempDir, "extracted");
-//            ZipFile.ExtractToDirectory(archivePath, extractDir, overwriteFiles: true);
-
-//            string? extractedExe = Directory
-//                .GetFiles(extractDir, "ffmpeg.exe", SearchOption.AllDirectories)
-//                .FirstOrDefault();
-
-//            if (string.IsNullOrEmpty(extractedExe))
-//            {
-//                throw new FileNotFoundException("ffmpeg.exe was not found inside the downloaded archive.");
-//            }
-
-//            File.Copy(extractedExe, FfmpegExePath, overwrite: true);
-
-//            SetUiBusy(false, "Ready (ffmpeg.exe downloaded and installed).");
-//            MessageBox.Show(
-//                this,
-//                "ffmpeg.exe has been downloaded and placed in the application folder.",
-//                "Download Complete",
-//                MessageBoxButtons.OK,
-//                MessageBoxIcon.Information);
-//        }
-//        catch (Exception ex)
-//        {
-//            SetUiBusy(false, "FFmpeg download failed.");
-//            MessageBox.Show(
-//                this,
-//                $"Could not download or extract FFmpeg.\n\n{ex.Message}",
-//                "Download Error",
-//                MessageBoxButtons.OK,
-//                MessageBoxIcon.Error);
-//        }
-//        finally
-//        {
-//            try
-//            {
-//                if (Directory.Exists(tempDir))
-//                {
-//                    Directory.Delete(tempDir, recursive: true);
-//                }
-//            }
-//            catch
-//            {
-//                // Ignore temp cleanup issues
-//            }
-
-//            UpdateConvertButtonState();
-//        }
-//    }
-//    private static async Task<(int ExitCode, string StandardError)> RunProcessAsync(string fileName, string arguments)
-//    {
-//        var psi = new ProcessStartInfo
-//        {
-//            FileName = fileName,
-//            Arguments = arguments,
-//            UseShellExecute = false,
-//            CreateNoWindow = true,
-//            RedirectStandardError = true,
-//            RedirectStandardOutput = true
-//        };
-
-//        using var process = new Process { StartInfo = psi };
-//        var stdErrBuilder = new StringBuilder();
-
-//        process.ErrorDataReceived += (_, e) =>
-//        {
-//            if (!string.IsNullOrEmpty(e.Data))
-//            {
-//                stdErrBuilder.AppendLine(e.Data);
-//            }
-//        };
-
-//        process.Start();
-//        process.BeginErrorReadLine();
-//        await process.WaitForExitAsync();
-
-//        return (process.ExitCode, stdErrBuilder.ToString());
-//    }
-//    private void UpdateConvertButtonState()
-//    {
-//        _btnConvert.Enabled = File.Exists(FfmpegExePath);
-//    }
-//}
